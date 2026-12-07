@@ -1,0 +1,6 @@
+# Python
+__pycache__/
+*.pyc
+
+# 运行期产物（合订定时任务的日志）
+lantai-merge.log
