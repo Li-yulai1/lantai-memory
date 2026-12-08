@@ -1,0 +1,76 @@
+name: ci
+
+# 三平台验收门（军规 8）：任一平台红 = 不发版
+# 步骤 = auditor-tools 沙盒已验证的命令序列脚本化（init→append→merge→install --dry-run→uninstall --dry-run）
+# 2026-11-29 OPT-08（lantai-ops 拍板落地）：最小矩阵起步 windows+ubuntu，macOS 视托管机可用性随后补
+
+on:
+  push:
+    branches: ["master", "main"]
+  pull_request:
+    branches: ["master", "main"]
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Show env
+        run: |
+          python --version
+          git --version
+
+      # 用例 1：init 建仓（含空格与中文路径压力）
+      - name: init repo (path with space + CJK)
+        run: |
+          python tools/init_lantai.py --target "build dir/my-memory 测试仓" --agents alice,bob --owner "CI"
+
+      # 用例 2：append 中文流水（两家各一条）
+      - name: log append (CJK text via stdin, two agents)
+        run: |
+          echo "中文流水·CI 冒烟·换行压缩测试" | python "build dir/my-memory 测试仓/tools/log_append.py" --repo "build dir/my-memory 测试仓" --agent alice
+          python "build dir/my-memory 测试仓/tools/log_append.py" --repo "build dir/my-memory 测试仓" --agent bob --text "第二条：--text 直接传中文"
+
+      # 用例 3：merge 合订 + 幂等二跑
+      - name: merge + idempotent rerun
+        run: |
+          python "build dir/my-memory 测试仓/tools/merge_daily_log.py" --repo "build dir/my-memory 测试仓"
+          python "build dir/my-memory 测试仓/tools/merge_daily_log.py" --repo "build dir/my-memory 测试仓" | tee merge-out.txt
+          grep -q "已是最新" merge-out.txt || grep -q "跳过" merge-out.txt
+        shell: bash
+
+      # 用例 4：合订本产物断言（今日合订存在且含两家 agent 名）
+      - name: assert merged file
+        run: |
+          T=$(date +%F)
+          test -f "build dir/my-memory 测试仓/daily-log/$T.md"
+          grep -q "## alice" "build dir/my-memory 测试仓/daily-log/$T.md"
+          grep -q "## bob" "build dir/my-memory 测试仓/daily-log/$T.md"
+        shell: bash
+
+      # 用例 5：定时安装器 dry-run + 卸载 dry-run（不真装，跨平台命令构造）
+      - name: cron dry-run install + uninstall
+        run: |
+          python "build dir/my-memory 测试仓/tools/install_cron.py" --repo "build dir/my-memory 测试仓" --dry-run
+          python "build dir/my-memory 测试仓/tools/install_cron.py" --uninstall --dry-run
+
+      # 用例 6：sync 离线降级（指向不存在端口，应跳过并 exit 0）
+      - name: sync offline graceful skip
+        run: |
+          python "build dir/my-memory 测试仓/tools/sync_to_hindsight.py" --repo "build dir/my-memory 测试仓" --api-url "http://127.0.0.1:1"
+        shell: bash
+
+      # 用例 7：无远端环境验证（CI 的 build 仓无 remote，append/merge 都应本地提交成功不误报）
+      - name: no-remote sanity (implicit in above; explicit log)
+        run: git -C "build dir/my-memory 测试仓" log --oneline
+        shell: bash
